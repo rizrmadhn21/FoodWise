@@ -3,8 +3,6 @@ import 'package:flutter/material.dart';
 import '../services/auth_service.dart';
 import '../theme/app_theme.dart';
 import 'edit_profile_screen.dart';
-import 'privacy_screen.dart';
-import 'settings_screen.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({
@@ -45,6 +43,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFFD32F2F),
+              foregroundColor: Colors.white,
+            ),
             child: const Text('Keluar'),
           ),
         ],
@@ -66,25 +68,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
     if (!mounted) return;
     Navigator.of(context).popUntil((route) => route.isFirst);
     await widget.onLogout();
-  }
-
-  void _bukaPengaturan() {
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => SettingsScreen(
-          authService: widget.authService,
-          onLogout: widget.onLogout,
-        ),
-      ),
-    );
-  }
-
-  void _bukaPrivasi() {
-    Navigator.push(
-      context,
-      MaterialPageRoute(builder: (_) => const PrivacyScreen()),
-    );
   }
 
   Future<void> _bukaEditProfil(LocalUserProfile profile) async {
@@ -199,29 +182,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     label: const Text('Edit Profil'),
                   ),
                 ),
-                const SizedBox(height: 16),
-                Card(
-                  child: Column(
-                    children: [
-                      ListTile(
-                        leading: const Icon(Icons.settings_outlined),
-                        title: const Text('Pengaturan umum'),
-                        trailing: const Icon(Icons.chevron_right_rounded),
-                        onTap: _bukaPengaturan,
-                      ),
-                      const Divider(height: 1),
-                      ListTile(
-                        leading: const Icon(Icons.privacy_tip_outlined),
-                        title: const Text('Privasi'),
-                        trailing: const Icon(Icons.chevron_right_rounded),
-                        onTap: _bukaPrivasi,
-                      ),
-                    ],
-                  ),
-                ),
                 const SizedBox(height: 18),
                 OutlinedButton.icon(
                   onPressed: _konfirmasiLogout,
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFFD32F2F),
+                    side: const BorderSide(color: Color(0xFFD32F2F)),
+                  ),
                   icon: const Icon(Icons.logout_rounded),
                   label: const Text('Keluar'),
                 ),

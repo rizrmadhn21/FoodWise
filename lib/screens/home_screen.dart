@@ -230,16 +230,13 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _logoFoodWise(double size) {
-    return Transform.translate(
-      offset: Offset(0, -size * 0.155),
-      child: SizedBox(
-        width: size,
-        height: size,
-        child: Image.asset(
-          'assets/images/foodwise_bag_logo.png',
-          fit: BoxFit.cover,
-          semanticLabel: 'Logo FoodWise',
-        ),
+    return SizedBox(
+      width: size,
+      height: size,
+      child: Image.asset(
+        'assets/images/foodwise_bag_logo.png',
+        fit: BoxFit.contain,
+        semanticLabel: 'Logo FoodWise',
       ),
     );
   }
@@ -264,8 +261,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 padding: const EdgeInsets.fromLTRB(12, 8, 8, 16),
                 child: Row(
                   children: [
-                    _logoFoodWise(52),
-                    const SizedBox(width: 10),
+                    _logoFoodWise(42),
+                    const SizedBox(width: 8),
                     const Text(
                       'foodwise',
                       style: TextStyle(
@@ -334,8 +331,8 @@ class _HomeScreenState extends State<HomeScreen> {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                _logoFoodWise(40),
-                const SizedBox(width: 8),
+                _logoFoodWise(32),
+                const SizedBox(width: 6),
                 ShaderMask(
                   shaderCallback: (bounds) => const LinearGradient(
                     begin: Alignment.centerLeft,

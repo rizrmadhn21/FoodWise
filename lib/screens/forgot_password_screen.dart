@@ -168,19 +168,16 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
       mainAxisAlignment: MainAxisAlignment.start,
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        Transform.translate(
-          offset: const Offset(0, -8),
-          child: SizedBox(
-            width: 52,
-            height: 52,
-            child: Image.asset(
-              'assets/images/foodwise_bag_logo.png',
-              fit: BoxFit.cover,
-              semanticLabel: 'Logo FoodWise',
-            ),
+        SizedBox(
+          width: 42,
+          height: 42,
+          child: Image.asset(
+            'assets/images/foodwise_bag_logo.png',
+            fit: BoxFit.contain,
+            semanticLabel: 'Logo FoodWise',
           ),
         ),
-        const SizedBox(width: 8),
+        const SizedBox(width: 6),
         ShaderMask(
           shaderCallback: (bounds) => const LinearGradient(
             begin: Alignment.centerLeft,

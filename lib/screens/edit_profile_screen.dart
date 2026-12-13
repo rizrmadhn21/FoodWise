@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:image_cropper/image_cropper.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -24,6 +25,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
   final _formKey = GlobalKey<FormState>();
   final _nameController = TextEditingController();
   final _imagePicker = ImagePicker();
+  final _imageCropper = ImageCropper();
 
   String? _photoPath;
   bool _isSaving = false;
@@ -72,20 +74,55 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     );
     if (source == null || !mounted) return;
 
+    XFile? photo;
     try {
-      final photo = await _imagePicker.pickImage(
+      photo = await _imagePicker.pickImage(
         source: source,
+        maxWidth: 2048,
+        maxHeight: 2048,
+        imageQuality: 95,
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Galeri atau kamera gagal dibuka.')),
+      );
+      return;
+    }
+    if (photo == null || !mounted) return;
+
+    try {
+      final theme = Theme.of(context);
+      final croppedPhoto = await _imageCropper.cropImage(
+        sourcePath: photo.path,
+        aspectRatio: const CropAspectRatio(ratioX: 1, ratioY: 1),
         maxWidth: 512,
         maxHeight: 512,
-        imageQuality: 85,
+        compressQuality: 85,
+        uiSettings: [
+          AndroidUiSettings(
+            toolbarTitle: 'Sesuaikan Foto Profil',
+            toolbarColor: theme.colorScheme.primary,
+            toolbarWidgetColor: theme.colorScheme.onPrimary,
+            statusBarLight: false,
+            cropFrameColor: theme.colorScheme.primary,
+            cropGridColor: theme.colorScheme.primary.withValues(alpha: 0.7),
+            showCropGrid: true,
+          ),
+        ],
       );
-      if (photo != null && mounted) {
-        setState(() => _photoPath = photo.path);
+      if (croppedPhoto != null && mounted) {
+        setState(() => _photoPath = croppedPhoto.path);
       }
     } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Foto gagal dipilih. Coba lagi.')),
+        const SnackBar(
+          content: Text(
+            'Foto terpilih, tetapi editor crop gagal dibuka. Tutup dan buka '
+            'ulang aplikasi, lalu coba lagi.',
+          ),
+        ),
       );
     }
   }

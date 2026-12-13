@@ -234,16 +234,11 @@ class _AppEntryScreenState extends State<AppEntryScreen> {
       if (!mounted) return;
       _initialCheckComplete = true;
       setState(() {
-        _stage = _EntryStage.login;
+        _stage = _pendingRecovery
+            ? _EntryStage.passwordRecovery
+            : _EntryStage.onboarding;
         _showBindingMessage = widget.authService.hasBindingConflict;
       });
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Sesi belum dapat diverifikasi. Masuk kembali setelah memeriksa koneksi.',
-          ),
-        ),
-      );
       return;
     }
     if (!mounted) return;
@@ -251,11 +246,7 @@ class _AppEntryScreenState extends State<AppEntryScreen> {
     setState(() {
       _stage = _pendingRecovery
           ? _EntryStage.passwordRecovery
-          : switch (destination) {
-              AppStartDestination.onboarding => _EntryStage.onboarding,
-              AppStartDestination.login => _EntryStage.login,
-              AppStartDestination.home => _EntryStage.home,
-            };
+          : _EntryStage.onboarding;
       _showBindingMessage =
           destination == AppStartDestination.login &&
           widget.authService.hasBindingConflict;

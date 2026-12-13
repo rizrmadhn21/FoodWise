@@ -47,6 +47,7 @@ dependencies:
   uuid: ^4.6.0
   flutter_markdown_plus: ^1.0.12
   fl_chart: ^1.2.0
+  image_cropper: 14.0.0
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -71,6 +72,7 @@ flutter:
 
   assets:
     - assets/images/foodwise_bag_logo.png
+    - assets/images/onboarding_background.jpeg
     - assets/images/login_background.jpeg
     - assets/images/home_banner.jpeg
 

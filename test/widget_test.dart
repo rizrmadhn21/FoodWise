@@ -41,6 +41,17 @@ Future<int> _buatMakananDenganBatch({
   );
 }
 
+Future<void> _bukaBeranda(WidgetTester tester) async {
+  await tester.pumpWidget(FoodWiseApp(authService: _authService));
+  await tester.pumpAndSettle();
+  for (var index = 0; index < 2; index++) {
+    await tester.tap(find.text('Lanjutkan'));
+    await tester.pumpAndSettle();
+  }
+  await tester.tap(find.text('Mulai'));
+  await tester.pumpAndSettle();
+}
+
 void main() {
   setUpAll(() async {
     sqfliteFfiInit();
@@ -70,8 +81,7 @@ void main() {
   testWidgets('FoodWise menampilkan lima tujuan dan dialog Scan', (
     WidgetTester tester,
   ) async {
-    await tester.pumpWidget(FoodWiseApp(authService: _authService));
-    await tester.pump(const Duration(seconds: 1));
+    await _bukaBeranda(tester);
 
     expect(find.text('foodwise'), findsOneWidget);
     expect(find.text('Ringkasan Stok'), findsOneWidget);
@@ -144,8 +154,7 @@ void main() {
         tanggalKedaluwarsa: asDate(safe),
       );
 
-      await tester.pumpWidget(FoodWiseApp(authService: _authService));
-      await tester.pump(const Duration(seconds: 1));
+      await _bukaBeranda(tester);
       await tester.ensureVisible(find.text('Lihat semua'));
       await tester.pumpAndSettle();
       expect(find.text('Makanan kedaluwarsa'), findsNothing);
@@ -170,8 +179,7 @@ void main() {
   testWidgets('menu Beranda membuka Riwayat dan info Pengaturan', (
     WidgetTester tester,
   ) async {
-    await tester.pumpWidget(FoodWiseApp(authService: _authService));
-    await tester.pump(const Duration(seconds: 1));
+    await _bukaBeranda(tester);
 
     await tester.tap(find.text('foodwise'));
     await tester.pumpAndSettle();
@@ -213,8 +221,7 @@ void main() {
   testWidgets('aksi Tambah, Gunakan, dan Catat Sampah membuka alur tersedia', (
     WidgetTester tester,
   ) async {
-    await tester.pumpWidget(FoodWiseApp(authService: _authService));
-    await tester.pump(const Duration(seconds: 1));
+    await _bukaBeranda(tester);
 
     await tester.ensureVisible(find.text('Tambah makanan'));
     await tester.pumpAndSettle();
@@ -265,8 +272,7 @@ void main() {
         kategoriId: buah['id'] as int,
       );
 
-      await tester.pumpWidget(FoodWiseApp(authService: _authService));
-      await tester.pump(const Duration(seconds: 1));
+      await _bukaBeranda(tester);
       await tester.tap(find.text('Kategori').last);
       await tester.pumpAndSettle();
 
@@ -340,8 +346,7 @@ void main() {
         tanggalPembelian: '2026-11-01',
       );
 
-      await tester.pumpWidget(FoodWiseApp(authService: _authService));
-      await tester.pump(const Duration(seconds: 1));
+      await _bukaBeranda(tester);
       await tester.tap(find.text('Stok').last);
       await tester.pumpAndSettle();
 
