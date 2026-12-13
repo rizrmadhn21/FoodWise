@@ -1,18 +1,16 @@
-
 import 'package:flutter/material.dart';
 
 import '../database/database_helper.dart';
+import '../theme/app_theme.dart';
 
 class FoodWasteHistoryScreen extends StatefulWidget {
   const FoodWasteHistoryScreen({super.key});
 
   @override
-  State<FoodWasteHistoryScreen> createState() =>
-      _FoodWasteHistoryScreenState();
+  State<FoodWasteHistoryScreen> createState() => _FoodWasteHistoryScreenState();
 }
 
-class _FoodWasteHistoryScreenState
-    extends State<FoodWasteHistoryScreen> {
+class _FoodWasteHistoryScreenState extends State<FoodWasteHistoryScreen> {
   List<Map<String, dynamic>> _riwayat = [];
   bool _memuat = true;
   String? _error;
@@ -30,8 +28,7 @@ class _FoodWasteHistoryScreenState
     });
 
     try {
-      final data = await DatabaseHelper.instance
-          .ambilRiwayatSampahMakanan();
+      final data = await DatabaseHelper.instance.ambilRiwayatSampahMakanan();
 
       if (!mounted) return;
 
@@ -100,31 +97,56 @@ class _FoodWasteHistoryScreenState
       'Des',
     ];
 
-    final jam = lokal.hour.toString().padLeft(2, '0');
-    final menit = lokal.minute.toString().padLeft(2, '0');
-
-    return '$hari ${namaBulan[lokal.month - 1]} '
-        '${lokal.year}, $jam:$menit';
+    return '$hari ${namaBulan[lokal.month - 1]}';
   }
 
-  double get _totalKerugian {
-    return _riwayat.fold<double>(
-      0,
-      (total, item) =>
-          total + ((item['estimated_loss'] as num?)?.toDouble() ?? 0),
-    );
+  String _formatBulan(dynamic nilai) {
+    final tanggal = DateTime.tryParse(nilai.toString());
+    if (tanggal == null) return 'Tanggal tidak diketahui';
+
+    const namaBulan = [
+      'Januari',
+      'Februari',
+      'Maret',
+      'April',
+      'Mei',
+      'Juni',
+      'Juli',
+      'Agustus',
+      'September',
+      'Oktober',
+      'November',
+      'Desember',
+    ];
+    final lokal = tanggal.toLocal();
+    return '${namaBulan[lokal.month - 1]} ${lokal.year}';
+  }
+
+  Map<String, List<Map<String, dynamic>>> get _riwayatPerBulan {
+    final grup = <String, List<Map<String, dynamic>>>{};
+    for (final item in _riwayat) {
+      final bulan = _formatBulan(item['wasted_at']);
+      grup.putIfAbsent(bulan, () => []).add(item);
+    }
+    return grup;
+  }
+
+  List<double> get _estimasiTersedia => _riwayat
+      .map((item) => (item['estimated_loss'] as num?)?.toDouble())
+      .whereType<double>()
+      .toList();
+
+  double? get _totalKerugian {
+    final estimasi = _estimasiTersedia;
+    if (estimasi.isEmpty) return null;
+    return estimasi.fold<double>(0, (total, nilai) => total + nilai);
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Riwayat Sampah Makanan'),
-      ),
-      body: RefreshIndicator(
-        onRefresh: _muatRiwayat,
-        child: _bangunKonten(),
-      ),
+      appBar: AppBar(title: const Text('Riwayat Sampah')),
+      body: RefreshIndicator(onRefresh: _muatRiwayat, child: _bangunKonten()),
     );
   }
 
@@ -160,28 +182,22 @@ class _FoodWasteHistoryScreenState
     }
 
     if (_riwayat.isEmpty) {
+      final colors = Theme.of(context).colorScheme;
       return ListView(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.all(24),
-        children: const [
+        children: [
           SizedBox(height: 110),
-          Icon(
-            Icons.eco_outlined,
-            size: 64,
-            color: Colors.grey,
-          ),
-          SizedBox(height: 16),
-          Center(
+          Icon(Icons.eco_outlined, size: 64, color: colors.onSurfaceVariant),
+          const SizedBox(height: 16),
+          const Center(
             child: Text(
               'Belum Ada Riwayat Sampah',
-              style: TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.bold,
-              ),
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
             ),
           ),
-          SizedBox(height: 8),
-          Center(
+          const SizedBox(height: 8),
+          const Center(
             child: Text(
               'Catatan makanan yang dibuang akan muncul di sini.',
               textAlign: TextAlign.center,
@@ -191,90 +207,73 @@ class _FoodWasteHistoryScreenState
       );
     }
 
+    final grupRiwayat = _riwayatPerBulan;
     return ListView(
       physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.all(16),
       children: [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: Theme.of(context)
-                        .colorScheme
-                        .primaryContainer,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Icon(
-                    Icons.delete_outline_rounded,
-                    color: Theme.of(context)
-                        .colorScheme
-                        .onPrimaryContainer,
-                    size: 28,
-                  ),
-                ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text('Total Catatan Sampah'),
-                      const SizedBox(height: 4),
+        Container(
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: AppTheme.greenGradient,
+            ),
+            borderRadius: BorderRadius.circular(AppTheme.cardRadius),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Total estimasi kerugian',
+                      style: TextStyle(color: Colors.white),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      _formatRupiah(_totalKerugian),
+                      style: Theme.of(context).textTheme.headlineMedium
+                          ?.copyWith(
+                            fontSize: 24,
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
+                          ),
+                    ),
+                    if (_estimasiTersedia.length != _riwayat.length) ...[
+                      const SizedBox(height: 6),
                       Text(
-                        '${_riwayat.length} catatan',
-                        style: Theme.of(context)
-                            .textTheme
-                            .titleLarge
-                            ?.copyWith(fontWeight: FontWeight.bold),
+                        '${_estimasiTersedia.length} dari ${_riwayat.length} '
+                        'catatan memiliki data harga.',
+                        style: TextStyle(color: Colors.white),
                       ),
                     ],
-                  ),
+                  ],
                 ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 8),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('Estimasi Total Kerugian'),
-                const SizedBox(height: 4),
-                Text(
-                  _formatRupiah(_totalKerugian),
-                  style: Theme.of(context)
-                      .textTheme
-                      .titleLarge
-                      ?.copyWith(
-                        fontWeight: FontWeight.bold,
-                        color: Theme.of(context).colorScheme.primary,
-                      ),
-                ),
-                const SizedBox(height: 4),
-                const Text(
-                  'Jumlah ini menjumlahkan kerugian yang '
-                  'memiliki data harga.',
-                  style: TextStyle(fontSize: 12),
-                ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 16),
-        Text(
-          'Daftar Riwayat',
-          style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.bold,
               ),
+              const SizedBox(width: 12),
+              Text(
+                '${_riwayat.length} catatan',
+                style: TextStyle(color: Colors.white),
+              ),
+            ],
+          ),
         ),
-        const SizedBox(height: 8),
-        for (final item in _riwayat) _kartuRiwayat(item),
+        const SizedBox(height: 20),
+        for (final entry in grupRiwayat.entries) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 4, 4, 12),
+            child: Text(
+              entry.key,
+              style: Theme.of(context).textTheme.titleLarge
+                  ?.copyWith(fontWeight: FontWeight.bold),
+            ),
+          ),
+          for (final item in entry.value) _kartuRiwayat(item),
+        ],
       ],
     );
   }
@@ -285,18 +284,24 @@ class _FoodWasteHistoryScreenState
 
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppTheme.cardRadius),
+        side: BorderSide(color: tema.colorScheme.outlineVariant),
+      ),
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(14),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(
-                  Icons.recycling_outlined,
-                  color: tema.colorScheme.primary,
-                  size: 28,
+                CircleAvatar(
+                  backgroundColor: tema.colorScheme.primaryContainer,
+                  child: Icon(
+                    Icons.recycling_rounded,
+                    color: tema.colorScheme.primary,
+                  ),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -310,40 +315,37 @@ class _FoodWasteHistoryScreenState
                         ),
                       ),
                       const SizedBox(height: 4),
+                      Text(item['reason']?.toString() ?? '-'),
+                      const SizedBox(height: 8),
                       Text(
-                        '${_formatJumlah(item['quantity'])} '
-                        '${item['unit']} dibuang',
+                        '${_formatJumlah(item['quantity'])} ${item['unit']} '
+                        '• ${_formatTanggal(item['wasted_at'])}',
+                        style: TextStyle(
+                          color: tema.colorScheme.onSurfaceVariant,
+                        ),
                       ),
                     ],
                   ),
                 ),
+                const SizedBox(width: 8),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(
+                      _formatRupiah(item['estimated_loss']),
+                      style: tema.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.bold,
+                      ),
+                      textAlign: TextAlign.end,
+                    ),
+                    TextButton(onPressed: null, child: const Text('Detail')),
+                  ],
+                ),
               ],
             ),
-            const Divider(height: 24),
-            _barisInfo(
-              Icons.info_outline,
-              'Alasan',
-              item['reason']?.toString() ?? '-',
-            ),
-            const SizedBox(height: 10),
-            _barisInfo(
-              Icons.calendar_today_outlined,
-              'Tanggal',
-              _formatTanggal(item['wasted_at']),
-            ),
-            const SizedBox(height: 10),
-            _barisInfo(
-              Icons.payments_outlined,
-              'Kerugian',
-              _formatRupiah(item['estimated_loss']),
-            ),
             if (catatan.isNotEmpty) ...[
-              const SizedBox(height: 10),
-              _barisInfo(
-                Icons.notes_rounded,
-                'Catatan',
-                catatan,
-              ),
+              const Divider(height: 20),
+              _barisInfo(Icons.notes_rounded, 'Catatan', catatan),
             ],
           ],
         ),
@@ -351,22 +353,16 @@ class _FoodWasteHistoryScreenState
     );
   }
 
-  Widget _barisInfo(
-    IconData ikon,
-    String label,
-    String nilai,
-  ) {
+  Widget _barisInfo(IconData ikon, String label, String nilai) {
+    final mutedColor = Theme.of(context).colorScheme.onSurfaceVariant;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Icon(ikon, size: 18, color: Colors.grey),
+        Icon(ikon, size: 18, color: mutedColor),
         const SizedBox(width: 8),
         SizedBox(
           width: 78,
-          child: Text(
-            label,
-            style: const TextStyle(color: Colors.grey),
-          ),
+          child: Text(label, style: TextStyle(color: mutedColor)),
         ),
         Expanded(child: Text(nilai)),
       ],

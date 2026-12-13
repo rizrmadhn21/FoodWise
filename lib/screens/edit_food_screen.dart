@@ -1,15 +1,13 @@
-
 import 'package:flutter/material.dart';
+import 'package:sqflite/sqflite.dart';
 
 import '../database/database_helper.dart';
+import '../theme/app_theme.dart';
 
 class EditFoodScreen extends StatefulWidget {
   final Map<String, dynamic> makanan;
 
-  const EditFoodScreen({
-    super.key,
-    required this.makanan,
-  });
+  const EditFoodScreen({super.key, required this.makanan});
 
   @override
   State<EditFoodScreen> createState() => _EditFoodScreenState();
@@ -28,19 +26,25 @@ class _EditFoodScreenState extends State<EditFoodScreen> {
   @override
   void initState() {
     super.initState();
+
     _namaController = TextEditingController(
       text: widget.makanan['name']?.toString() ?? '',
     );
+
     _catatanController = TextEditingController(
       text: widget.makanan['notes']?.toString() ?? '',
     );
+
     _kategoriId = widget.makanan['category_id'] as int?;
+
     _muatKategori();
   }
 
+  // Memuat daftar kategori dari database.
   Future<void> _muatKategori() async {
     try {
       final db = await DatabaseHelper.instance.database;
+
       final hasil = await db.query(
         'food_categories',
         orderBy: 'name COLLATE NOCASE ASC',
@@ -50,21 +54,24 @@ class _EditFoodScreenState extends State<EditFoodScreen> {
 
       setState(() {
         _kategori = hasil;
+
         if (!_kategori.any((item) => item['id'] == _kategoriId)) {
           _kategoriId = null;
         }
+
         _memuat = false;
       });
     } catch (e) {
       if (!mounted) return;
 
       setState(() => _memuat = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Gagal memuat kategori: $e')),
-      );
+
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Gagal memuat kategori: $e')));
     }
   }
 
+  // Menyimpan perubahan makanan sekaligus mencatat antrean sinkronisasi.
   Future<void> _simpan() async {
     if (!_formKey.currentState!.validate()) return;
 
@@ -73,23 +80,48 @@ class _EditFoodScreenState extends State<EditFoodScreen> {
     try {
       final db = await DatabaseHelper.instance.database;
 
-      final hasil = await db.update(
-        'food_items',
-        {
-          'name': _namaController.text.trim(),
-          'category_id': _kategoriId,
-          'notes': _catatanController.text.trim().isEmpty
-              ? null
-              : _catatanController.text.trim(),
-          'updated_at': DateTime.now().toIso8601String(),
-        },
-        where: 'id = ? AND is_archived = 0',
-        whereArgs: [widget.makanan['id']],
-      );
+      final jumlahBerubah = await db.transaction((txn) async {
+        final jumlah = await txn.update(
+          'food_items',
+          {
+            'name': _namaController.text.trim(),
+            'category_id': _kategoriId,
+            'notes': _catatanController.text.trim().isEmpty
+                ? null
+                : _catatanController.text.trim(),
+            'updated_at': DateTime.now().toIso8601String(),
+          },
+          where: 'id = ? AND is_archived = 0',
+          whereArgs: [widget.makanan['id']],
+        );
+
+        if (jumlah > 0) {
+          final data = await txn.query(
+            'food_items',
+            columns: ['sync_id'],
+            where: 'id = ?',
+            whereArgs: [widget.makanan['id']],
+            limit: 1,
+          );
+
+          if (data.isEmpty || data.first['sync_id'] == null) {
+            throw StateError('Sync ID makanan tidak ditemukan.');
+          }
+
+          await txn.insert('sync_queue', {
+            'entity_type': 'food_items',
+            'sync_id': data.first['sync_id'],
+            'operation': 'upsert',
+            'created_at': DateTime.now().toIso8601String(),
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
+        }
+
+        return jumlah;
+      });
 
       if (!mounted) return;
 
-      if (hasil == 0) {
+      if (jumlahBerubah == 0) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('Makanan tidak ditemukan atau sudah diarsipkan.'),
@@ -102,11 +134,12 @@ class _EditFoodScreenState extends State<EditFoodScreen> {
     } catch (e) {
       if (!mounted) return;
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Gagal mengedit makanan: $e')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Gagal mengedit makanan: $e')));
     } finally {
-      if (mounted) setState(() => _menyimpan = false);
+      if (mounted) {
+        setState(() => _menyimpan = false);
+      }
     }
   }
 
@@ -131,7 +164,7 @@ class _EditFoodScreenState extends State<EditFoodScreen> {
           : Form(
               key: _formKey,
               child: ListView(
-                padding: const EdgeInsets.all(20),
+                padding: const EdgeInsets.all(AppTheme.pageHorizontal),
                 children: [
                   TextFormField(
                     controller: _namaController,
@@ -144,6 +177,7 @@ class _EditFoodScreenState extends State<EditFoodScreen> {
                       if (value == null || value.trim().isEmpty) {
                         return 'Nama makanan wajib diisi.';
                       }
+
                       return null;
                     },
                   ),
@@ -163,11 +197,14 @@ class _EditFoodScreenState extends State<EditFoodScreen> {
                     }).toList(),
                     onChanged: _menyimpan
                         ? null
-                        : (value) => setState(() => _kategoriId = value),
+                        : (value) {
+                            setState(() => _kategoriId = value);
+                          },
                     validator: (value) {
                       if (value == null) {
                         return 'Pilih kategori makanan.';
                       }
+
                       return null;
                     },
                   ),
@@ -187,9 +224,7 @@ class _EditFoodScreenState extends State<EditFoodScreen> {
                         ? const SizedBox(
                             width: 18,
                             height: 18,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                            ),
+                            child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : const Icon(Icons.save_rounded),
                     label: Text(

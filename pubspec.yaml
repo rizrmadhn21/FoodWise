@@ -39,8 +39,14 @@ dependencies:
   path: ^1.9.1
   path_provider: ^2.1.6
   shared_preferences: ^2.5.6
+  supabase_flutter: ^2.18.3
   flutter_local_notifications: ^22.3.2
-
+  flutter_timezone: ^5.1.1
+  timezone: ^0.11.2
+  image_picker: ^1.2.4
+  uuid: ^4.6.0
+  flutter_markdown_plus: ^1.0.12
+  fl_chart: ^1.2.0
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -62,6 +68,11 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+
+  assets:
+    - assets/images/foodwise_bag_logo.png
+    - assets/images/login_background.jpeg
+    - assets/images/home_banner.jpeg
 
   # To add assets to your application, add an assets section, like this:
   # assets:

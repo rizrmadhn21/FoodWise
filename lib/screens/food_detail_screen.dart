@@ -1,7 +1,31 @@
-
 import 'package:flutter/material.dart';
 
 import '../database/database_helper.dart';
+import '../services/expiry_notification_service.dart';
+import '../theme/app_theme.dart';
+
+import 'package:sqflite/sqflite.dart';
+import 'package:uuid/uuid.dart';
+
+String _formatJumlahTampilan(double nilai) {
+  final teks = nilai.toStringAsFixed(9);
+  final tanpaNolAkhir = teks.replaceFirst(RegExp(r'\.?0+$'), '');
+  return tanpaNolAkhir.replaceAll('.', ',');
+}
+
+double _faktorKonversiSatuan(String satuan) {
+  return satuan.toLowerCase() == 'kg' || satuan.toLowerCase() == 'liter'
+      ? 1000
+      : 1;
+}
+
+String _satuanInputSesuai(String satuan) {
+  return switch (satuan.toLowerCase()) {
+    'kg' => 'g',
+    'liter' => 'ml',
+    _ => satuan,
+  };
+}
 
 class FoodDetailScreen extends StatefulWidget {
   final int foodId;
@@ -21,6 +45,7 @@ class FoodDetailScreen extends StatefulWidget {
 
 class _FoodDetailScreenState extends State<FoodDetailScreen> {
   List<Map<String, dynamic>> _batches = [];
+  String? _catatanMakanan;
   bool _memuat = true;
   String? _error;
 
@@ -58,11 +83,21 @@ class _FoodDetailScreenState extends State<FoodDetailScreen> {
           expiry_date ASC
         ''',
       );
+      final makanan = await db.query(
+        'food_items',
+        columns: ['notes'],
+        where: 'id = ?',
+        whereArgs: [widget.foodId],
+        limit: 1,
+      );
 
       if (!mounted) return;
 
       setState(() {
         _batches = hasil;
+        _catatanMakanan = makanan.isEmpty
+            ? null
+            : makanan.first['notes']?.toString();
         _error = null;
         _memuat = false;
       });
@@ -89,12 +124,45 @@ class _FoodDetailScreenState extends State<FoodDetailScreen> {
 
   String _formatJumlah(dynamic jumlah) {
     final nilai = (jumlah as num).toDouble();
-
-    return nilai == nilai.truncateToDouble()
-        ? nilai.toInt().toString()
-        : nilai.toString();
+    return _formatJumlahTampilan(nilai);
   }
-    
+
+  String _ringkasanJumlahStok() {
+    final jumlahPerSatuan = <String, double>{};
+    for (final batch in _batches) {
+      final satuan = batch['unit']?.toString() ?? 'pcs';
+      jumlahPerSatuan.update(
+        satuan,
+        (jumlah) => jumlah + (batch['quantity'] as num).toDouble(),
+        ifAbsent: () => (batch['quantity'] as num).toDouble(),
+      );
+    }
+
+    if (jumlahPerSatuan.isEmpty) return '0';
+    return jumlahPerSatuan.entries
+        .map((entry) => '${_formatJumlah(entry.value)} ${entry.key}')
+        .join(' · ');
+  }
+
+  String _labelStatus(String? tanggal) {
+    final status = _statusKedaluwarsa(tanggal);
+    if (status == 'Belum mendekati kedaluwarsa') return 'Baik';
+    if (status == 'Kedaluwarsa hari ini') return 'Hari ini';
+    if (status == 'Segera kedaluwarsa') {
+      final date = DateTime.tryParse(tanggal!.trim().split('T').first);
+      if (date != null) {
+        final today = DateTime.now();
+        final days = DateTime(
+          date.year,
+          date.month,
+          date.day,
+        ).difference(DateTime(today.year, today.month, today.day)).inDays;
+        return '$days hari lagi';
+      }
+    }
+    return status;
+  }
+
   String _statusKedaluwarsa(String? tanggal) {
     if (tanggal == null || tanggal.trim().isEmpty) {
       return 'Tanggal tidak diketahui';
@@ -128,9 +196,8 @@ class _FoodDetailScreenState extends State<FoodDetailScreen> {
       return warna.error;
     }
 
-    if (status == 'Kedaluwarsa hari ini' ||
-        status == 'Segera kedaluwarsa') {
-      return Colors.orange.shade800;
+    if (status == 'Kedaluwarsa hari ini' || status == 'Segera kedaluwarsa') {
+      return warna.primary;
     }
 
     if (status == 'Belum mendekati kedaluwarsa') {
@@ -138,6 +205,29 @@ class _FoodDetailScreenState extends State<FoodDetailScreen> {
     }
 
     return warna.onSurfaceVariant;
+  }
+
+  Future<void> _catatAntreanBatch(DatabaseExecutor db, int batchId) async {
+    final hasil = await db.query(
+      'food_batches',
+      columns: ['sync_id'],
+      where: 'id = ?',
+      whereArgs: [batchId],
+      limit: 1,
+    );
+
+    if (hasil.isEmpty || hasil.first['sync_id'] == null) {
+      throw StateError('Sync ID batch tidak ditemukan.');
+    }
+
+    final syncId = hasil.first['sync_id'].toString();
+
+    await db.insert('sync_queue', {
+      'entity_type': 'food_batches',
+      'sync_id': syncId,
+      'operation': 'upsert',
+      'created_at': DateTime.now().toIso8601String(),
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   Future<void> _tambahBatch() async {
@@ -151,20 +241,27 @@ class _FoodDetailScreenState extends State<FoodDetailScreen> {
     try {
       final db = await DatabaseHelper.instance.database;
       final sekarang = DateTime.now().toIso8601String();
+      final syncId = const Uuid().v4();
 
-      await db.insert('food_batches', {
-        'food_item_id': widget.foodId,
-        'quantity': hasil['quantity'],
-        'unit': hasil['unit'],
-        'purchase_date': hasil['purchase_date'],
-        'expiry_date': hasil['expiry_date'],
-        'price_per_unit': hasil['price_per_unit'],
-        'notes': hasil['notes'],
-        'created_at': sekarang,
-        'updated_at': sekarang,
-        'is_archived': 0,
+      await db.transaction((txn) async {
+        final batchId = await txn.insert('food_batches', {
+          'food_item_id': widget.foodId,
+          'quantity': hasil['quantity'],
+          'unit': hasil['unit'],
+          'purchase_date': hasil['purchase_date'],
+          'expiry_date': hasil['expiry_date'],
+          'price_per_unit': hasil['price_per_unit'],
+          'notes': hasil['notes'],
+          'created_at': sekarang,
+          'updated_at': sekarang,
+          'is_archived': 0,
+          'sync_id': syncId,
+        });
+
+        await _catatAntreanBatch(txn, batchId);
       });
 
+      await ExpiryNotificationService.instance.reconcileSchedules();
       await _muatBatch();
 
       if (mounted) {
@@ -177,7 +274,50 @@ class _FoodDetailScreenState extends State<FoodDetailScreen> {
     }
   }
 
-  
+  Future<void> _editBatch(Map<String, dynamic> batch) async {
+    final hasil = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (_) => _BatchFormDialog(satuan: _satuan, batch: batch),
+    );
+
+    if (hasil == null) return;
+
+    try {
+      final db = await DatabaseHelper.instance.database;
+
+      final jumlahBerubah = await db.transaction((txn) async {
+        final jumlah = await txn.update(
+          'food_batches',
+          {...hasil, 'updated_at': DateTime.now().toIso8601String()},
+          where: 'id = ? AND food_item_id = ? AND is_archived = 0',
+          whereArgs: [batch['id'], widget.foodId],
+        );
+
+        if (jumlah > 0) {
+          await _catatAntreanBatch(txn, batch['id'] as int);
+        }
+
+        return jumlah;
+      });
+
+      if (jumlahBerubah == 0) {
+        _pesanError('Batch tidak ditemukan atau sudah diarsipkan.');
+        return;
+      }
+
+      await ExpiryNotificationService.instance.reconcileSchedules();
+      await _muatBatch();
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Batch stok berhasil diperbarui.')),
+        );
+      }
+    } catch (e) {
+      _pesanError('Gagal mengedit batch: $e');
+    }
+  }
+
   Future<void> _ubahJumlah(Map<String, dynamic> batch) async {
     final jumlahBaru = await showDialog<double>(
       context: context,
@@ -195,16 +335,23 @@ class _FoodDetailScreenState extends State<FoodDetailScreen> {
     try {
       final db = await DatabaseHelper.instance.database;
 
-      await db.update(
-        'food_batches',
-        {
-          'quantity': jumlahBaru,
-          'updated_at': DateTime.now().toIso8601String(),
-        },
-        where: 'id = ? AND food_item_id = ? AND is_archived = 0',
-        whereArgs: [batch['id'], widget.foodId],
-      );
+      await db.transaction((txn) async {
+        final jumlah = await txn.update(
+          'food_batches',
+          {
+            'quantity': jumlahBaru,
+            'updated_at': DateTime.now().toIso8601String(),
+          },
+          where: 'id = ? AND food_item_id = ? AND is_archived = 0',
+          whereArgs: [batch['id'], widget.foodId],
+        );
 
+        if (jumlah > 0) {
+          await _catatAntreanBatch(txn, batch['id'] as int);
+        }
+      });
+
+      await ExpiryNotificationService.instance.reconcileSchedules();
       await _muatBatch();
     } catch (e) {
       _pesanError('Gagal mengubah jumlah: $e');
@@ -219,51 +366,25 @@ class _FoodDetailScreenState extends State<FoodDetailScreen> {
       return;
     }
 
-    final jumlahDigunakan = await showDialog<double>(
+    final hasil = await showDialog<Map<String, dynamic>>(
       context: context,
-      builder: (_) => _JumlahStokDialog(
-        jumlahAwal: '',
+      builder: (_) => _GunakanMakananDialog(
         satuan: batch['unit']?.toString() ?? 'pcs',
-        judul: 'Gunakan Makanan',
-        teksTombol: 'Gunakan',
-        izinkanNol: false,
         stokMaksimum: stokSaatIni,
       ),
     );
 
-    if (jumlahDigunakan == null || !mounted) return;
+    if (hasil == null || !mounted) return;
 
     try {
-      final db = await DatabaseHelper.instance.database;
-
-      final jumlahBerubah = await db.rawUpdate(
-        '''
-        UPDATE food_batches
-        SET quantity = quantity - ?,
-            updated_at = ?
-        WHERE id = ?
-          AND food_item_id = ?
-          AND is_archived = 0
-          AND quantity >= ?
-        ''',
-        [
-          jumlahDigunakan,
-          DateTime.now().toIso8601String(),
-          batch['id'],
-          widget.foodId,
-          jumlahDigunakan,
-        ],
+      final jumlahDigunakan = hasil['quantity'] as double;
+      await DatabaseHelper.instance.gunakanBatch(
+        foodItemId: widget.foodId,
+        foodBatchId: batch['id'] as int,
+        jumlah: jumlahDigunakan,
+        satuan: batch['unit']?.toString() ?? 'pcs',
       );
-
-      if (!mounted) return;
-
-      if (jumlahBerubah == 0) {
-        await _muatBatch();
-        if (!mounted) return;
-
-        _pesanError('Stok tidak mencukupi atau batch sudah tidak aktif.');
-        return;
-      }
+      await ExpiryNotificationService.instance.reconcileSchedules();
 
       await _muatBatch();
       if (!mounted) return;
@@ -271,7 +392,8 @@ class _FoodDetailScreenState extends State<FoodDetailScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            '${_formatJumlah(jumlahDigunakan)} ${batch['unit']} '
+            '${hasil['displayQuantity'] ?? _formatJumlah(jumlahDigunakan)} '
+            '${hasil['displayUnit'] ?? batch['unit']} '
             'berhasil digunakan.',
           ),
         ),
@@ -280,7 +402,7 @@ class _FoodDetailScreenState extends State<FoodDetailScreen> {
       _pesanError('Gagal menggunakan stok: $e');
     }
   }
-  
+
   Future<void> _catatSampah(Map<String, dynamic> batch) async {
     final jumlahStok = (batch['quantity'] as num).toDouble();
 
@@ -294,6 +416,7 @@ class _FoodDetailScreenState extends State<FoodDetailScreen> {
       builder: (_) => _CatatSampahDialog(
         stokMaksimum: jumlahStok,
         satuan: batch['unit']?.toString() ?? 'pcs',
+        hargaPerSatuan: (batch['price_per_unit'] as num?)?.toDouble(),
       ),
     );
 
@@ -306,12 +429,12 @@ class _FoodDetailScreenState extends State<FoodDetailScreen> {
         namaMakanan: widget.foodName,
         jumlah: hasil['quantity'] as double,
         satuan: batch['unit']?.toString() ?? 'pcs',
+        jumlahTercatat: hasil['recordQuantity'] as double?,
+        satuanTercatat: hasil['recordUnit'] as String?,
         alasan: hasil['reason'] as String,
-        hargaPerSatuan: batch['price_per_unit'] == null
-            ? null
-            : (batch['price_per_unit'] as num).toDouble(),
         catatan: hasil['notes'] as String?,
       );
+      await ExpiryNotificationService.instance.reconcileSchedules();
 
       await _muatBatch();
       if (!mounted) return;
@@ -325,6 +448,7 @@ class _FoodDetailScreenState extends State<FoodDetailScreen> {
       _pesanError('Gagal mencatat sampah makanan: $e');
     }
   }
+
   Future<void> _arsipkanBatch(Map<String, dynamic> batch) async {
     final setuju = await showDialog<bool>(
       context: context,
@@ -352,16 +476,20 @@ class _FoodDetailScreenState extends State<FoodDetailScreen> {
     try {
       final db = await DatabaseHelper.instance.database;
 
-      await db.update(
-        'food_batches',
-        {
-          'is_archived': 1,
-          'updated_at': DateTime.now().toIso8601String(),
-        },
-        where: 'id = ? AND food_item_id = ?',
-        whereArgs: [batch['id'], widget.foodId],
-      );
+      await db.transaction((txn) async {
+        final jumlah = await txn.update(
+          'food_batches',
+          {'is_archived': 1, 'updated_at': DateTime.now().toIso8601String()},
+          where: 'id = ? AND food_item_id = ?',
+          whereArgs: [batch['id'], widget.foodId],
+        );
 
+        if (jumlah > 0) {
+          await _catatAntreanBatch(txn, batch['id'] as int);
+        }
+      });
+
+      await ExpiryNotificationService.instance.reconcileSchedules();
       await _muatBatch();
 
       if (mounted) {
@@ -374,12 +502,109 @@ class _FoodDetailScreenState extends State<FoodDetailScreen> {
     }
   }
 
+  Future<void> _hapusBatch(Map<String, dynamic> batch) async {
+    final jumlah = _formatJumlah(batch['quantity']);
+    final satuan = batch['unit']?.toString() ?? 'pcs';
+    final warnaHapus = Theme.of(context).brightness == Brightness.dark
+        ? Colors.redAccent
+        : Colors.red.shade700;
+    final setuju = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        icon: Icon(Icons.delete_outline_rounded, color: warnaHapus),
+        title: const Text('Hapus batch?'),
+        content: Text(
+          'Batch dengan stok $jumlah $satuan akan dihapus permanen. '
+          'Catatan sampah terkait tetap tersimpan. Tindakan ini tidak dapat '
+          'dibatalkan.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Batal'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: warnaHapus,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Hapus permanen'),
+          ),
+        ],
+      ),
+    );
+
+    if (setuju != true) return;
+
+    try {
+      final db = await DatabaseHelper.instance.database;
+      final batchId = batch['id'] as int;
+
+      final jumlahTerhapus = await db.transaction((txn) async {
+        final existing = await txn.query(
+          'food_batches',
+          columns: ['sync_id', 'synced_at'],
+          where: 'id = ? AND food_item_id = ? AND is_archived = 0',
+          whereArgs: [batchId, widget.foodId],
+          limit: 1,
+        );
+
+        if (existing.isEmpty) return 0;
+
+        final syncId = existing.first['sync_id']?.toString();
+        if (syncId == null || syncId.isEmpty) {
+          throw StateError('Sync ID batch tidak ditemukan.');
+        }
+
+        final deleted = await txn.delete(
+          'food_batches',
+          where: 'id = ? AND food_item_id = ? AND is_archived = 0',
+          whereArgs: [batchId, widget.foodId],
+        );
+
+        if (deleted == 0) return 0;
+
+        if (existing.first['synced_at'] != null) {
+          await txn.insert('sync_queue', {
+            'entity_type': 'food_batches',
+            'sync_id': syncId,
+            'operation': 'delete',
+            'created_at': DateTime.now().toIso8601String(),
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
+        } else {
+          await txn.delete(
+            'sync_queue',
+            where: 'entity_type = ? AND sync_id = ?',
+            whereArgs: ['food_batches', syncId],
+          );
+        }
+
+        return deleted;
+      });
+
+      if (jumlahTerhapus == 0) {
+        _pesanError('Batch tidak ditemukan atau sudah tidak aktif.');
+        return;
+      }
+
+      await ExpiryNotificationService.instance.reconcileSchedules();
+      await _muatBatch();
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Batch berhasil dihapus.')),
+        );
+      }
+    } catch (e) {
+      _pesanError('Gagal menghapus batch: $e');
+    }
+  }
+
   void _pesanError(String pesan) {
     if (!mounted) return;
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(pesan)),
-    );
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(pesan)));
   }
 
   @override
@@ -401,295 +626,620 @@ class _FoodDetailScreenState extends State<FoodDetailScreen> {
       body: _memuat
           ? const Center(child: CircularProgressIndicator())
           : _error != null
-              ? Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Text('Gagal memuat detail makanan.'),
-                      const SizedBox(height: 12),
-                      FilledButton(
-                        onPressed: () {
-                          setState(() => _memuat = true);
-                          _muatBatch();
-                        },
-                        child: const Text('Coba Lagi'),
-                      ),
-                    ],
+          ? Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('Gagal memuat detail makanan.'),
+                  const SizedBox(height: 12),
+                  FilledButton(
+                    onPressed: () {
+                      setState(() => _memuat = true);
+                      _muatBatch();
+                    },
+                    child: const Text('Coba Lagi'),
                   ),
-                )
-              : RefreshIndicator(
-                  onRefresh: _muatBatch,
-                  child: ListView(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 100),
-                    children: [
-                      Card(
-                        child: Padding(
-                          padding: const EdgeInsets.all(18),
-                          child: Row(
+                ],
+              ),
+            )
+          : RefreshIndicator(
+              onRefresh: _muatBatch,
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 100),
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(18),
+                    decoration: BoxDecoration(
+                      color: warna.primaryContainer,
+                      borderRadius: BorderRadius.circular(AppTheme.cardRadius),
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 76,
+                          height: 76,
+                          decoration: BoxDecoration(
+                            color: warna.surface,
+                            shape: BoxShape.circle,
+                          ),
+                          child: Icon(
+                            Icons.restaurant_rounded,
+                            size: 34,
+                            color: warna.primary,
+                          ),
+                        ),
+                        const SizedBox(width: 16),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Container(
-                                width: 58,
-                                height: 58,
-                                decoration: BoxDecoration(
-                                  color: warna.primaryContainer,
-                                  borderRadius: BorderRadius.circular(16),
-                                ),
-                                child: Icon(
-                                  Icons.restaurant_rounded,
-                                  size: 30,
-                                  color: warna.primary,
+                              Text(
+                                widget.foodName,
+                                style: const TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.bold,
                                 ),
                               ),
-                              const SizedBox(width: 14),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      widget.foodName,
-                                      style: const TextStyle(
-                                        fontSize: 20,
-                                        fontWeight: FontWeight.bold,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 4),
-                                    Text(widget.categoryName),
-                                    const SizedBox(height: 4),
-                                    Text('${_batches.length} batch aktif'),
-                                  ],
+                              const SizedBox(height: 4),
+                              Text(widget.categoryName),
+                              const SizedBox(height: 8),
+                              Text(
+                                _batches.isEmpty
+                                    ? 'Belum ada stok'
+                                    : _batches.any(
+                                        (batch) =>
+                                            (batch['quantity'] as num) > 0,
+                                      )
+                                    ? 'Tersedia'
+                                    : 'Habis',
+                                style: TextStyle(
+                                  color: warna.primary,
+                                  fontWeight: FontWeight.w600,
                                 ),
                               ),
                             ],
                           ),
                         ),
-                      ),
-                      const SizedBox(height: 20),
-                      const Text(
-                        'Daftar Batch',
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      if (_batches.isEmpty)
-                        Card(
-                          child: Padding(
-                            padding: const EdgeInsets.all(24),
-                            child: Column(
-                              children: [
-                                Icon(
-                                  Icons.inventory_2_outlined,
-                                  size: 48,
-                                  color: warna.primary,
-                                ),
-                                const SizedBox(height: 12),
-                                const Text(
-                                  'Belum ada stok aktif',
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                                const SizedBox(height: 6),
-                                const Text(
-                                  'Tekan Tambah Batch untuk mencatat stok.',
-                                  textAlign: TextAlign.center,
-                                ),
-                              ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                  const Text(
+                    'Ringkasan stok',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 10),
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: _RingkasanStokDetail(
+                              judul: 'Total stok',
+                              nilai: _ringkasanJumlahStok(),
                             ),
                           ),
-                        )
-                      else
-                        ..._batches.map((batch) {
-                          final jumlah =
-                              _formatJumlah(batch['quantity']);
-                          final satuan = batch['unit']?.toString() ?? 'pcs';
-                          final kedaluwarsa =
-                              batch['expiry_date']?.toString();
-                          final status = _statusKedaluwarsa(kedaluwarsa);
-                          final warnaStatus = _warnaStatus(status, warna);
+                          Container(
+                            width: 1,
+                            height: 54,
+                            color: warna.outlineVariant,
+                          ),
+                          Expanded(
+                            child: _RingkasanStokDetail(
+                              judul: 'Jumlah batch',
+                              nilai: '${_batches.length} batch',
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                  const Text(
+                    'Batch stok',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 10),
+                  if (_batches.isEmpty)
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          children: [
+                            Icon(
+                              Icons.inventory_2_outlined,
+                              size: 48,
+                              color: warna.primary,
+                            ),
+                            const SizedBox(height: 12),
+                            const Text(
+                              'Belum ada stok aktif',
+                              style: TextStyle(fontWeight: FontWeight.bold),
+                            ),
+                            const SizedBox(height: 6),
+                            const Text(
+                              'Tekan Tambah Batch untuk mencatat stok.',
+                              textAlign: TextAlign.center,
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  else
+                    ..._batches.map((batch) {
+                      final jumlah = _formatJumlah(batch['quantity']);
+                      final satuan = batch['unit']?.toString() ?? 'pcs';
+                      final kedaluwarsa = batch['expiry_date']?.toString();
+                      final status = _statusKedaluwarsa(kedaluwarsa);
+                      final warnaStatus = _warnaStatus(status, warna);
 
-                          return Card(
-                            margin: const EdgeInsets.only(bottom: 10),
-                            child: Padding(
-                              padding: const EdgeInsets.all(14),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
+                      return Card(
+                        margin: const EdgeInsets.only(bottom: 10),
+                        child: Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
                                 children: [
-                                  Row(
-                                    children: [
-                                    Expanded(
-                                      child: InkWell(
-                                        onTap: () => _ubahJumlah(batch),
-                                        borderRadius: BorderRadius.circular(8),
-                                        child: Padding(
-                                          padding: const EdgeInsets.symmetric(
-                                            vertical: 6,
-                                            horizontal: 4,
-                                          ),
-                                          child: Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              Flexible(
-                                                child: Text(
-                                                  '$jumlah $satuan',
-                                                  style: const TextStyle(
-                                                    fontSize: 18,
-                                                    fontWeight: FontWeight.bold,
-                                                  ),
+                                  Expanded(
+                                    child: InkWell(
+                                      onTap: () => _ubahJumlah(batch),
+                                      borderRadius: BorderRadius.circular(8),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          vertical: 6,
+                                          horizontal: 4,
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Flexible(
+                                              child: Text(
+                                                '$jumlah $satuan',
+                                                style: const TextStyle(
+                                                  fontSize: 16,
+                                                  fontWeight: FontWeight.bold,
                                                 ),
                                               ),
-                                              const SizedBox(width: 6),
-                                              Icon(
-                                                Icons.edit_outlined,
-                                                size: 16,
-                                                color: warna.primary,
-                                              ),
-                                            ],
-                                          ),
+                                            ),
+                                            const SizedBox(width: 6),
+                                            Icon(
+                                              Icons.edit_outlined,
+                                              size: 16,
+                                              color: warna.primary,
+                                            ),
+                                          ],
                                         ),
                                       ),
                                     ),
-                                      PopupMenuButton<String>(
-                                        tooltip: 'Kelola batch',
-                                        onSelected: (aksi) {
-                                          if (aksi == 'ubah') {
-                                            _ubahJumlah(batch);
-                                          } else if (aksi == 'arsip') {
-                                            _arsipkanBatch(batch);
-                                          }
-                                        },
-                                        itemBuilder: (_) => const [
-                                          PopupMenuItem(
-                                            value: 'ubah',
-                                            child: Row(
-                                              children: [
-                                                Icon(Icons.edit_outlined),
-                                                SizedBox(width: 10),
-                                                Text('Ubah jumlah'),
-                                              ],
+                                  ),
+                                  PopupMenuButton<String>(
+                                    tooltip: 'Kelola batch',
+                                    onSelected: (aksi) {
+                                      if (aksi == 'edit') {
+                                        _editBatch(batch);
+                                      } else if (aksi == 'ubah') {
+                                        _ubahJumlah(batch);
+                                      } else if (aksi == 'arsip') {
+                                        _arsipkanBatch(batch);
+                                      } else if (aksi == 'hapus') {
+                                        _hapusBatch(batch);
+                                      }
+                                    },
+                                    itemBuilder: (_) => [
+                                      PopupMenuItem(
+                                        value: 'edit',
+                                        child: const Row(
+                                          children: [
+                                            Icon(Icons.edit_note_outlined),
+                                            SizedBox(width: 10),
+                                            Text('Edit batch'),
+                                          ],
+                                        ),
+                                      ),
+                                      PopupMenuItem(
+                                        value: 'ubah',
+                                        child: const Row(
+                                          children: [
+                                            Icon(Icons.edit_outlined),
+                                            SizedBox(width: 10),
+                                            Text('Ubah jumlah'),
+                                          ],
+                                        ),
+                                      ),
+                                      PopupMenuItem(
+                                        value: 'arsip',
+                                        child: const Row(
+                                          children: [
+                                            Icon(Icons.archive_outlined),
+                                            SizedBox(width: 10),
+                                            Text('Arsipkan batch'),
+                                          ],
+                                        ),
+                                      ),
+                                      PopupMenuItem(
+                                        value: 'hapus',
+                                        child: Row(
+                                          children: [
+                                            Icon(
+                                              Icons.delete_outline_rounded,
+                                              color:
+                                                  Theme.of(context)
+                                                          .brightness ==
+                                                      Brightness.dark
+                                                  ? Colors.redAccent
+                                                  : Colors.red.shade700,
                                             ),
-                                          ),
-                                          PopupMenuItem(
-                                            value: 'arsip',
-                                            child: Row(
-                                              children: [
-                                                Icon(Icons.archive_outlined),
-                                                SizedBox(width: 10),
-                                                Text('Arsipkan batch'),
-                                              ],
+                                            const SizedBox(width: 10),
+                                            Text(
+                                              'Hapus batch',
+                                              style: TextStyle(
+                                                color:
+                                                    Theme.of(context)
+                                                            .brightness ==
+                                                        Brightness.dark
+                                                    ? Colors.redAccent
+                                                    : Colors.red.shade700,
+                                              ),
                                             ),
-                                          ),
-                                        ],
+                                          ],
+                                        ),
                                       ),
                                     ],
                                   ),
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    'Tanggal pembelian: '
-                                    '${_formatTanggal(batch['purchase_date']?.toString())}',
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    'Kedaluwarsa: '
-                                    '${_formatTanggal(kedaluwarsa)}',
-                                  ),
-                                  const SizedBox(height: 8),
-                                  Align(
-                                    alignment: Alignment.centerLeft,
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 9,
-                                        vertical: 5,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: warnaStatus.withValues(alpha: 0.12),
-                                        borderRadius: BorderRadius.circular(8),
-                                      ),
-                                      child: Text(
-                                        status,
-                                        style: TextStyle(
-                                          color: warnaStatus,
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w600,
-                                        ),
-                                      ),
-                                    ),
-                                  ),                                 
-                                    const SizedBox(height: 12),
-                                    
-                                    Column(
-                                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                                      children: [
-                                        OutlinedButton.icon(
-                                          onPressed: (batch['quantity'] as num) > 0
-                                              ? () => _gunakanBatch(batch)
-                                              : null,
-                                          icon: const Icon(Icons.restaurant_rounded),
-                                          label: const Text('Gunakan Makanan'),
-                                        ),
-                                        const SizedBox(height: 8),
-                                        OutlinedButton.icon(
-                                          onPressed: (batch['quantity'] as num) > 0
-                                              ? () => _catatSampah(batch)
-                                              : null,
-                                          icon: const Icon(Icons.delete_outline_rounded),
-                                          label: const Text('Catat Sampah'),
-                                        ),
-                                      ],
-                                    ),
-                                  if (batch['price_per_unit'] != null) ...[
-                                    const SizedBox(height: 4),
-                                    Text(
-                                      'Harga per satuan: '
-                                      '${batch['price_per_unit']}',
-                                    ),
-                                  ],
-                                  if ((batch['notes'] ?? '')
-                                      .toString()
-                                      .trim()
-                                      .isNotEmpty) ...[
-                                    const SizedBox(height: 4),
-                                    Text('Catatan: ${batch['notes']}'),
-                                  ],
-                                  if ((batch['quantity'] as num) == 0) ...[
-                                    const SizedBox(height: 8),
-                                    Text(
-                                      'Stok habis',
-                                      style: TextStyle(
-                                        color: warna.error,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  ],
                                 ],
                               ),
-                            ),
-                          );
-                        }),
-                    ],
+                              const SizedBox(height: 6),
+                              Text(
+                                'Tanggal pembelian: '
+                                '${_formatTanggal(batch['purchase_date']?.toString())}',
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                'Kedaluwarsa: '
+                                '${_formatTanggal(kedaluwarsa)}',
+                              ),
+                              const SizedBox(height: 8),
+                              Align(
+                                alignment: Alignment.centerLeft,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 9,
+                                    vertical: 5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: warnaStatus.withValues(alpha: 0.12),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    _labelStatus(kedaluwarsa),
+                                    style: TextStyle(
+                                      color: warnaStatus,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  OutlinedButton.icon(
+                                    onPressed: (batch['quantity'] as num) > 0
+                                        ? () => _gunakanBatch(batch)
+                                        : null,
+                                    icon: const Icon(Icons.restaurant_rounded),
+                                    label: const Text('Gunakan Makanan'),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  OutlinedButton.icon(
+                                    onPressed: (batch['quantity'] as num) > 0
+                                        ? () => _catatSampah(batch)
+                                        : null,
+                                    icon: const Icon(
+                                      Icons.delete_outline_rounded,
+                                    ),
+                                    label: const Text('Catat Sampah'),
+                                  ),
+                                ],
+                              ),
+                              if (batch['price_per_unit'] != null) ...[
+                                const SizedBox(height: 4),
+                                Text(
+                                  'Harga per satuan: '
+                                  '${batch['price_per_unit']}',
+                                ),
+                              ],
+                              if ((batch['notes'] ?? '')
+                                  .toString()
+                                  .trim()
+                                  .isNotEmpty) ...[
+                                const SizedBox(height: 4),
+                                Text('Catatan: ${batch['notes']}'),
+                              ],
+                              if ((batch['quantity'] as num) == 0) ...[
+                                const SizedBox(height: 8),
+                                Text(
+                                  'Stok habis',
+                                  style: TextStyle(
+                                    color: warna.error,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      );
+                    }),
+                  const SizedBox(height: 18),
+                  const Text(
+                    'Catatan',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                   ),
-                ),
+                  const SizedBox(height: 10),
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(18),
+                      child: Text(
+                        _catatanMakanan?.trim().isNotEmpty == true
+                            ? _catatanMakanan!
+                            : 'Belum ada catatan.',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+    );
+  }
+}
+
+class _RingkasanStokDetail extends StatelessWidget {
+  final String judul;
+  final String nilai;
+
+  const _RingkasanStokDetail({required this.judul, required this.nilai});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            judul,
+            style: TextStyle(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            nilai,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+          ),
+        ],
+      ),
     );
   }
 }
 
 class _BatchFormDialog extends StatefulWidget {
   final List<String> satuan;
+  final Map<String, dynamic>? batch;
 
-  const _BatchFormDialog({required this.satuan});
+  const _BatchFormDialog({required this.satuan, this.batch});
 
   @override
   State<_BatchFormDialog> createState() => _BatchFormDialogState();
 }
 
+class _GunakanMakananDialog extends StatefulWidget {
+  final double stokMaksimum;
+  final String satuan;
+
+  const _GunakanMakananDialog({
+    required this.stokMaksimum,
+    required this.satuan,
+  });
+
+  @override
+  State<_GunakanMakananDialog> createState() => _GunakanMakananDialogState();
+}
+
+class _GunakanMakananDialogState extends State<_GunakanMakananDialog> {
+  final _formKey = GlobalKey<FormState>();
+  final _jumlah = TextEditingController();
+  final _catatan = TextEditingController();
+  late String _satuanInput;
+
+  @override
+  void initState() {
+    super.initState();
+    _satuanInput = _satuanInputSesuai(widget.satuan);
+  }
+
+  @override
+  void dispose() {
+    _jumlah.dispose();
+    _catatan.dispose();
+    super.dispose();
+  }
+
+  String _formatJumlah(double nilai) {
+    return _formatJumlahTampilan(nilai);
+  }
+
+  bool get _bisaPilihSatuan => _faktorKonversiSatuan(widget.satuan) > 1;
+
+  double _faktorUntukSatuan(String satuan) =>
+      satuan == widget.satuan ? 1 : _faktorKonversiSatuan(widget.satuan);
+
+  double get _faktorKonversi => _faktorUntukSatuan(_satuanInput);
+
+  double get _stokDalamSatuanInput => widget.stokMaksimum * _faktorKonversi;
+
+  void _ubahSatuan(String? satuanBaru) {
+    if (satuanBaru == null || satuanBaru == _satuanInput) return;
+
+    final jumlahSaatIni = double.tryParse(
+      _jumlah.text.trim().replaceAll(',', '.'),
+    );
+    final jumlahDalamStok = jumlahSaatIni == null
+        ? null
+        : jumlahSaatIni / _faktorKonversi;
+
+    setState(() {
+      _satuanInput = satuanBaru;
+      if (jumlahDalamStok != null) {
+        _jumlah.text = _formatJumlah(jumlahDalamStok * _faktorKonversi);
+      }
+    });
+  }
+
+  double _parseJumlah(String teks) {
+    return double.parse(teks.trim().replaceAll(',', '.'));
+  }
+
+  void _konfirmasi() {
+    if (!_formKey.currentState!.validate()) return;
+
+    final jumlahInput = _parseJumlah(_jumlah.text);
+    Navigator.pop(context, {
+      'quantity': jumlahInput / _faktorKonversi,
+      'recordQuantity': jumlahInput,
+      'recordUnit': _satuanInput,
+      'displayQuantity': _formatJumlah(jumlahInput),
+      'displayUnit': _satuanInput,
+      // Catatan hanya sementara; aplikasi belum menyimpan riwayat pemakaian.
+      'notes': _catatan.text.trim().isEmpty ? null : _catatan.text.trim(),
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final warna = Theme.of(context).colorScheme;
+    return AlertDialog(
+      title: Column(
+        children: [
+          CircleAvatar(
+            backgroundColor: warna.primaryContainer,
+            foregroundColor: warna.primary,
+            child: const Icon(Icons.check_rounded),
+          ),
+          const SizedBox(height: 12),
+          const Text('Gunakan makanan', textAlign: TextAlign.center),
+        ],
+      ),
+      content: SizedBox(
+        width: 420,
+        child: SingleChildScrollView(
+          child: Form(
+            key: _formKey,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Stok akan dikurangi sesuai jumlah yang kamu gunakan.',
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 20),
+                Text(
+                  'Stok tersedia: ${_formatJumlah(_stokDalamSatuanInput)} '
+                  '$_satuanInput',
+                ),
+                if (_bisaPilihSatuan) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    'Pilih satuan jumlah yang ingin digunakan.',
+                    style: Theme.of(context).textTheme.bodySmall
+                        ?.copyWith(color: warna.onSurfaceVariant),
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    initialValue: _satuanInput,
+                    decoration: const InputDecoration(labelText: 'Satuan'),
+                    items: [_satuanInputSesuai(widget.satuan), widget.satuan]
+                        .map((satuan) {
+                          return DropdownMenuItem(
+                            value: satuan,
+                            child: Text(satuan),
+                          );
+                        })
+                        .toList(),
+                    onChanged: _ubahSatuan,
+                  ),
+                ],
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _jumlah,
+                  autofocus: true,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    labelText: 'Jumlah yang digunakan',
+                    suffixText: _satuanInput,
+                  ),
+                  validator: (teks) {
+                    final jumlah = double.tryParse(
+                      (teks ?? '').trim().replaceAll(',', '.'),
+                    );
+                    if (jumlah == null || !jumlah.isFinite || jumlah <= 0) {
+                      return 'Masukkan jumlah yang valid.';
+                    }
+                    if (jumlah > _stokDalamSatuanInput) {
+                      return 'Jumlah melebihi stok tersedia.';
+                    }
+                    return null;
+                  },
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _catatan,
+                  maxLines: 2,
+                  decoration: const InputDecoration(
+                    labelText: 'Catatan (opsional)',
+                    hintText: 'Contoh: untuk memasak makan malam',
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Batal'),
+        ),
+        FilledButton(
+          onPressed: _konfirmasi,
+          child: const Text('Konfirmasi penggunaan'),
+        ),
+      ],
+    );
+  }
+}
+
 class _CatatSampahDialog extends StatefulWidget {
   final double stokMaksimum;
   final String satuan;
+  final double? hargaPerSatuan;
 
   const _CatatSampahDialog({
     required this.stokMaksimum,
     required this.satuan,
+    required this.hargaPerSatuan,
   });
 
   @override
@@ -700,8 +1250,9 @@ class _CatatSampahDialogState extends State<_CatatSampahDialog> {
   final _formKey = GlobalKey<FormState>();
   final _jumlah = TextEditingController();
   final _catatan = TextEditingController();
+  late String _satuanInput;
 
-  String _alasan = 'Kedaluwarsa';
+  String? _alasan;
 
   static const List<String> _daftarAlasan = [
     'Kedaluwarsa',
@@ -712,6 +1263,12 @@ class _CatatSampahDialogState extends State<_CatatSampahDialog> {
   ];
 
   @override
+  void initState() {
+    super.initState();
+    _satuanInput = _satuanInputSesuai(widget.satuan);
+  }
+
+  @override
   void dispose() {
     _jumlah.dispose();
     _catatan.dispose();
@@ -719,31 +1276,89 @@ class _CatatSampahDialogState extends State<_CatatSampahDialog> {
   }
 
   String _formatJumlah(double nilai) {
-    return nilai == nilai.truncateToDouble()
-        ? nilai.toInt().toString()
-        : nilai.toString();
+    return _formatJumlahTampilan(nilai);
+  }
+
+  bool get _bisaPilihSatuan => _faktorKonversiSatuan(widget.satuan) > 1;
+
+  double _faktorUntukSatuan(String satuan) =>
+      satuan == widget.satuan ? 1 : _faktorKonversiSatuan(widget.satuan);
+
+  double get _faktorKonversi => _faktorUntukSatuan(_satuanInput);
+
+  double get _stokDalamSatuanInput => widget.stokMaksimum * _faktorKonversi;
+
+  void _ubahSatuan(String? satuanBaru) {
+    if (satuanBaru == null || satuanBaru == _satuanInput) return;
+
+    final jumlahSaatIni = _jumlahInputSaatIni();
+    final jumlahDalamStok = jumlahSaatIni == null
+        ? null
+        : jumlahSaatIni / _faktorKonversi;
+
+    setState(() {
+      _satuanInput = satuanBaru;
+      if (jumlahDalamStok != null) {
+        _jumlah.text = _formatJumlah(jumlahDalamStok * _faktorKonversi);
+      }
+    });
+  }
+
+  double? _jumlahInputSaatIni() {
+    return double.tryParse(_jumlah.text.trim().replaceAll(',', '.'));
+  }
+
+  String _formatRupiah(double nilai) {
+    final teks = nilai.round().toString();
+    final hasil = StringBuffer();
+    for (var index = 0; index < teks.length; index++) {
+      if (index > 0 && (teks.length - index) % 3 == 0) {
+        hasil.write('.');
+      }
+      hasil.write(teks[index]);
+    }
+    return 'Rp $hasil';
+  }
+
+  String _estimasi() {
+    final harga = widget.hargaPerSatuan;
+    final jumlah = _jumlahInputSaatIni();
+    if (harga == null) return 'Tidak tersedia';
+    if (jumlah == null || !jumlah.isFinite || jumlah <= 0) return '—';
+    return _formatRupiah((jumlah / _faktorKonversi) * harga);
   }
 
   void _simpan() {
     if (!_formKey.currentState!.validate()) return;
 
-    final jumlah = double.parse(
-      _jumlah.text.trim().replaceAll(',', '.'),
-    );
+    final jumlahInput = double.parse(_jumlah.text.trim().replaceAll(',', '.'));
 
     Navigator.pop(context, {
-      'quantity': jumlah,
-      'reason': _alasan,
-      'notes': _catatan.text.trim().isEmpty
-          ? null
-          : _catatan.text.trim(),
+      'quantity': jumlahInput / _faktorKonversi,
+      'recordQuantity': jumlahInput,
+      'recordUnit': _satuanInput,
+      'displayQuantity': _formatJumlah(jumlahInput),
+      'displayUnit': _satuanInput,
+      'reason': _alasan!,
+      'notes': _catatan.text.trim().isEmpty ? null : _catatan.text.trim(),
     });
   }
 
   @override
   Widget build(BuildContext context) {
+    final warna = Theme.of(context).colorScheme;
     return AlertDialog(
-      title: const Text('Catat Sampah Makanan'),
+      title: Column(
+        children: [
+          CircleAvatar(
+            backgroundColor: warna.primaryContainer,
+            foregroundColor: warna.onPrimaryContainer,
+            child: const Icon(Icons.recycling_rounded),
+          ),
+          const SizedBox(height: 12),
+          const Text('Catat sampah makanan', textAlign: TextAlign.center),
+        ],
+      ),
       content: SizedBox(
         width: 420,
         child: SingleChildScrollView(
@@ -755,9 +1370,31 @@ class _CatatSampahDialogState extends State<_CatatSampahDialog> {
               children: [
                 Text(
                   'Stok tersedia: '
-                  '${_formatJumlah(widget.stokMaksimum)} '
-                  '${widget.satuan}',
+                  '${_formatJumlah(_stokDalamSatuanInput)} '
+                  '$_satuanInput',
                 ),
+                if (_bisaPilihSatuan) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    'Pilih satuan jumlah sampah yang ingin dicatat.',
+                    style: Theme.of(context).textTheme.bodySmall
+                        ?.copyWith(color: warna.onSurfaceVariant),
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    initialValue: _satuanInput,
+                    decoration: const InputDecoration(labelText: 'Satuan'),
+                    items: [_satuanInputSesuai(widget.satuan), widget.satuan]
+                        .map((satuan) {
+                          return DropdownMenuItem(
+                            value: satuan,
+                            child: Text(satuan),
+                          );
+                        })
+                        .toList(),
+                    onChanged: _ubahSatuan,
+                  ),
+                ],
                 const SizedBox(height: 16),
                 TextFormField(
                   controller: _jumlah,
@@ -765,9 +1402,10 @@ class _CatatSampahDialogState extends State<_CatatSampahDialog> {
                   keyboardType: const TextInputType.numberWithOptions(
                     decimal: true,
                   ),
+                  onChanged: (_) => setState(() {}),
                   decoration: InputDecoration(
-                    labelText: 'Jumlah yang dibuang',
-                    suffixText: widget.satuan,
+                    labelText: 'Jumlah terbuang *',
+                    suffixText: _satuanInput,
                     hintText: 'Contoh: 1',
                   ),
                   validator: (teks) {
@@ -775,13 +1413,11 @@ class _CatatSampahDialogState extends State<_CatatSampahDialog> {
                       (teks ?? '').trim().replaceAll(',', '.'),
                     );
 
-                    if (nilai == null ||
-                        !nilai.isFinite ||
-                        nilai <= 0) {
+                    if (nilai == null || !nilai.isFinite || nilai <= 0) {
                       return 'Masukkan jumlah yang valid.';
                     }
 
-                    if (nilai > widget.stokMaksimum) {
+                    if (nilai > _stokDalamSatuanInput) {
                       return 'Jumlah melebihi stok tersedia.';
                     }
 
@@ -792,20 +1428,22 @@ class _CatatSampahDialogState extends State<_CatatSampahDialog> {
                 DropdownButtonFormField<String>(
                   initialValue: _alasan,
                   isExpanded: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Alasan pembuangan',
-                  ),
+                  decoration: const InputDecoration(labelText: 'Alasan *'),
                   items: _daftarAlasan.map((alasan) {
-                    return DropdownMenuItem(
-                      value: alasan,
-                      child: Text(alasan),
-                    );
+                    return DropdownMenuItem(value: alasan, child: Text(alasan));
                   }).toList(),
                   onChanged: (nilai) {
-                    if (nilai != null) {
-                      setState(() => _alasan = nilai);
-                    }
+                    setState(() => _alasan = nilai);
                   },
+                  validator: (nilai) =>
+                      nilai == null ? 'Pilih alasan pembuangan.' : null,
+                ),
+                const SizedBox(height: 12),
+                InputDecorator(
+                  decoration: const InputDecoration(
+                    labelText: 'Estimasi kerugian (opsional)',
+                  ),
+                  child: Text(_estimasi()),
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
@@ -829,19 +1467,19 @@ class _CatatSampahDialogState extends State<_CatatSampahDialog> {
         FilledButton.icon(
           onPressed: _simpan,
           icon: const Icon(Icons.delete_outline_rounded),
-          label: const Text('Catat Sampah'),
+          label: const Text('Simpan catatan sampah'),
         ),
       ],
     );
   }
 }
+
 class _JumlahStokDialog extends StatefulWidget {
   final String jumlahAwal;
   final String satuan;
   final String judul;
-  final String teksTombol;  
+  final String teksTombol;
   final bool izinkanNol;
-  final double? stokMaksimum;
 
   const _JumlahStokDialog({
     required this.jumlahAwal,
@@ -849,7 +1487,6 @@ class _JumlahStokDialog extends StatefulWidget {
     required this.judul,
     required this.teksTombol,
     required this.izinkanNol,
-    this.stokMaksimum,
   });
 
   @override
@@ -872,15 +1509,7 @@ class _JumlahStokDialogState extends State<_JumlahStokDialog> {
   }
 
   void _tampilkanPesan(String pesan) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(pesan)),
-    );
-  }
-
-  String _formatJumlah(double nilai) {
-    return nilai == nilai.truncateToDouble()
-        ? nilai.toInt().toString()
-        : nilai.toString();
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(pesan)));
   }
 
   void _konfirmasi() {
@@ -901,12 +1530,6 @@ class _JumlahStokDialogState extends State<_JumlahStokDialog> {
       return;
     }
 
-    final maksimum = widget.stokMaksimum;
-    if (maksimum != null && nilai > maksimum) {
-      _tampilkanPesan('Jumlah penggunaan melebihi stok tersedia.');
-      return;
-    }
-
     Navigator.pop(context, nilai);
   }
 
@@ -918,23 +1541,12 @@ class _JumlahStokDialogState extends State<_JumlahStokDialog> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (widget.stokMaksimum != null) ...[
-            Text(
-              'Stok tersedia: '
-              '${_formatJumlah(widget.stokMaksimum!)} ${widget.satuan}',
-            ),
-            const SizedBox(height: 16),
-          ],
           TextField(
             controller: _controller,
             autofocus: true,
-            keyboardType: const TextInputType.numberWithOptions(
-              decimal: true,
-            ),
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
             decoration: InputDecoration(
-              labelText: widget.stokMaksimum != null
-                  ? 'Jumlah yang digunakan'
-                  : 'Jumlah',
+              labelText: 'Jumlah',
               suffixText: widget.satuan,
               hintText: 'Contoh: 2',
             ),
@@ -946,17 +1558,15 @@ class _JumlahStokDialogState extends State<_JumlahStokDialog> {
           onPressed: () => Navigator.pop(context),
           child: const Text('Batal'),
         ),
-        FilledButton(
-          onPressed: _konfirmasi,
-          child: Text(widget.teksTombol),
-        ),
+        FilledButton(onPressed: _konfirmasi, child: Text(widget.teksTombol)),
       ],
     );
   }
 }
+
 class _BatchFormDialogState extends State<_BatchFormDialog> {
   final _formKey = GlobalKey<FormState>();
-  final _jumlah = TextEditingController(text: '1');
+  final _jumlah = TextEditingController();
   final _harga = TextEditingController();
   final _catatan = TextEditingController();
 
@@ -967,7 +1577,24 @@ class _BatchFormDialogState extends State<_BatchFormDialog> {
   @override
   void initState() {
     super.initState();
-    _unit = widget.satuan.first;
+    final batch = widget.batch;
+    _unit = widget.satuan.contains(batch?['unit'])
+        ? batch!['unit'].toString()
+        : widget.satuan.first;
+    if (batch == null) {
+      _jumlah.text = '1';
+    } else {
+      _jumlah.text = (batch['quantity'] as num).toString();
+      _harga.text = batch['price_per_unit']?.toString() ?? '';
+      _catatan.text = batch['notes']?.toString() ?? '';
+      _pembelian = _parseTanggal(batch['purchase_date']) ?? DateTime.now();
+      _kedaluwarsa = _parseTanggal(batch['expiry_date']);
+    }
+  }
+
+  DateTime? _parseTanggal(dynamic value) {
+    if (value == null) return null;
+    return DateTime.tryParse(value.toString());
   }
 
   @override
@@ -997,8 +1624,7 @@ class _BatchFormDialogState extends State<_BatchFormDialog> {
   void _simpan() {
     if (!_formKey.currentState!.validate()) return;
 
-    final jumlah =
-        double.parse(_jumlah.text.trim().replaceAll(',', '.'));
+    final jumlah = double.parse(_jumlah.text.trim().replaceAll(',', '.'));
 
     final hargaTeks = _harga.text.trim().replaceAll(',', '.');
     final harga = hargaTeks.isEmpty ? null : double.tryParse(hargaTeks);
@@ -1012,7 +1638,11 @@ class _BatchFormDialogState extends State<_BatchFormDialog> {
     }
 
     if (_kedaluwarsa != null &&
-        _kedaluwarsa!.isBefore(
+        DateTime(
+          _kedaluwarsa!.year,
+          _kedaluwarsa!.month,
+          _kedaluwarsa!.day,
+        ).isBefore(
           DateTime(_pembelian.year, _pembelian.month, _pembelian.day),
         )) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1027,8 +1657,7 @@ class _BatchFormDialogState extends State<_BatchFormDialog> {
       'quantity': jumlah,
       'unit': _unit,
       'purchase_date': _tanggal(_pembelian),
-      'expiry_date':
-          _kedaluwarsa == null ? null : _tanggal(_kedaluwarsa!),
+      'expiry_date': _kedaluwarsa == null ? null : _tanggal(_kedaluwarsa!),
       'price_per_unit': harga,
       'notes': _catatan.text.trim().isEmpty ? null : _catatan.text.trim(),
     });
@@ -1037,7 +1666,7 @@ class _BatchFormDialogState extends State<_BatchFormDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: const Text('Tambah Batch Stok'),
+      title: Text(widget.batch == null ? 'Tambah Batch Stok' : 'Edit Batch'),
       content: SizedBox(
         width: 420,
         child: SingleChildScrollView(
@@ -1057,9 +1686,7 @@ class _BatchFormDialogState extends State<_BatchFormDialog> {
                       (teks ?? '').trim().replaceAll(',', '.'),
                     );
 
-                    if (nilai == null ||
-                        !nilai.isFinite ||
-                        nilai < 0) {
+                    if (nilai == null || !nilai.isFinite || nilai < 0) {
                       return 'Masukkan jumlah yang valid.';
                     }
 
@@ -1072,10 +1699,8 @@ class _BatchFormDialogState extends State<_BatchFormDialog> {
                   decoration: const InputDecoration(labelText: 'Satuan'),
                   items: widget.satuan
                       .map(
-                        (unit) => DropdownMenuItem(
-                          value: unit,
-                          child: Text(unit),
-                        ),
+                        (unit) =>
+                            DropdownMenuItem(value: unit, child: Text(unit)),
                       )
                       .toList(),
                   onChanged: (nilai) {
@@ -1158,7 +1783,7 @@ class _BatchFormDialogState extends State<_BatchFormDialog> {
         ),
         FilledButton(
           onPressed: _simpan,
-          child: const Text('Simpan'),
+          child: Text(widget.batch == null ? 'Simpan' : 'Simpan Perubahan'),
         ),
       ],
     );

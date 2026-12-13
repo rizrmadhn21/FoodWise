@@ -21,6 +21,7 @@ migrate_working_dir/
 !.env.example
 !.env.sample
 !.env.template
+supabase_config.json
 **/*secret*
 **/*credentials*
 *.pem
